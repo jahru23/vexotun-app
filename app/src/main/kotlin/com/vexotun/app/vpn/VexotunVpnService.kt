@@ -291,10 +291,10 @@ class VexotunVpnService : VpnService() {
                 val xrayJson = if (profile.mode == TunnelMode.XRAY) {
                     XrayConfigBuilder.buildJson(
                         profile = profile.xray,
-                        dnsServer = config.dnsServer,
+                        dnsServer = "8.8.8.8",
                         bypassLan = config.bypassLan,
                         muxEnabled = canUseMux,
-                        useDohDns = config.useDohDns
+                        useDohDns = false
                     )
                 } else {
                     ""
@@ -307,7 +307,7 @@ class VexotunVpnService : VpnService() {
                 )
                 val coreConfig = CoreTunnelConfig(
                     mode = if (profile.mode == TunnelMode.SSH) "ssh" else "xray",
-                    mtu = config.mtu.coerceIn(1280, 1500),
+                    mtu = 1500,
                     socksPort = config.socksPort,
                     httpPort = config.httpPort,
                     allowLan = config.allowLan,
@@ -335,7 +335,7 @@ class VexotunVpnService : VpnService() {
                     ),
                     xrayConfigJson = xrayJson,
                     xrayPayload = xrayPayload,
-                    xrayVerify = config.verifyXrayConnection,
+                    xrayVerify = true,
                     xrayAllowInsecure = profile.xray.allowInsecure &&
                         profile.xray.effectiveSecurityMode() == XraySecurityMode.TLS
                 )
@@ -354,8 +354,8 @@ class VexotunVpnService : VpnService() {
                     return
                 }
 
-                val effectiveMtu = config.mtu.coerceIn(1280, 1500)
-                val safeDns = sanitizeDnsIp(config.dnsServer)
+                val effectiveMtu = 1500
+                val safeDns = "8.8.8.8"
                 val builder = Builder()
                     .setSession("Vexotun")
                     .setMtu(effectiveMtu)

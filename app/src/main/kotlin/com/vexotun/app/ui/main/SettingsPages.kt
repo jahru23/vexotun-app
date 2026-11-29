@@ -243,21 +243,6 @@ internal fun SettingsPage(
         } else true
     }
 
-    val dnsPresets = remember {
-        listOf(
-            "8.8.8.8" to "Google (8.8.8.8)",
-            "1.1.1.1" to "Cloudflare (1.1.1.1)",
-            "94.140.14.14" to "AdGuard (94.140.14.14)"
-        )
-    }
-    var customDnsSelected by remember(config.dnsServer) {
-        mutableStateOf(dnsPresets.none { it.first == config.dnsServer.trim() })
-    }
-    val selectedDnsLabel = if (customDnsSelected) {
-        "Custom"
-    } else {
-        dnsPresets.firstOrNull { it.first == config.dnsServer.trim() }?.second ?: "Custom"
-    }
     val localIp = remember(config.allowLan) {
         if (config.allowLan) findLocalLanIp() else "127.0.0.1"
     }
@@ -320,20 +305,6 @@ internal fun SettingsPage(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                SettingsSwitchRow(
-                    title = "Verifikasi Koneksi Xray",
-                    subtitle = "Uji respon server lewat SOCKS5 sebelum berstatus Terhubung",
-                    checked = config.verifyXrayConnection,
-                    onCheckedChange = { v -> onUpdateConfig { it.copy(verifyXrayConnection = v) } }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SettingsSwitchRow(
-                    title = "DNS over HTTPS (Xray)",
-                    subtitle = "Aktifkan bila server Xray/SS memblokir DNS UDP",
-                    checked = config.useDohDns,
-                    onCheckedChange = { v -> onUpdateConfig { it.copy(useDohDns = v) } }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SettingsSwitchRow(
                     title = "Routing IPv6",
                     subtitle = "Aktifkan jika server tujuan mendukung IPv6 penuh",
@@ -443,53 +414,6 @@ internal fun SettingsPage(
                         }
                     }
                 }
-            }
-        }
-
-        Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text("Jaringan", fontWeight = FontWeight.SemiBold)
-                CompactDropdown(
-                    label = "Preset DNS",
-                    selectedLabel = selectedDnsLabel,
-                    options = dnsPresets.map { it.first } + "custom",
-                    optionLabel = { key ->
-                        dnsPresets.firstOrNull { it.first == key }?.second ?: "Custom"
-                    },
-                    onSelect = { key ->
-                        if (key == "custom") {
-                            customDnsSelected = true
-                        } else {
-                            customDnsSelected = false
-                            onUpdateConfig { it.copy(dnsServer = key) }
-                        }
-                    }
-                )
-                if (customDnsSelected) {
-                    OutlinedTextField(
-                        value = config.dnsServer,
-                        onValueChange = { v -> onUpdateConfig { it.copy(dnsServer = v.replace("\n", "")) } },
-                        label = { Text("DNS Custom (IP)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                NumericTextField(
-                    value = config.mtu,
-                    defaultValue = 1420,
-                    onValueChange = { m -> onUpdateConfig { it.copy(mtu = m) } },
-                    label = "MTU",
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
         }
     }
