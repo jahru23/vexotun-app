@@ -443,6 +443,7 @@ class VexotunVpnService : VpnService() {
     private fun startStatsLoop() {
         statsJob?.cancel()
         statsJob = serviceScope.launch {
+            delay(1000L)
             while (isActive && !isStopping) {
                 val uiVisible = TunnelState.hasActiveClients()
                 if (uiVisible) {
@@ -451,10 +452,15 @@ class VexotunVpnService : VpnService() {
                         TunnelState.updateTraffic(tStats[1], tStats[3])
                     }
                 }
-                val engineAlive = runCatching {
-                    Core.isRunning() && TProxyService.TProxyIsRunning()
-                }.getOrElse { false }
-                if (!engineAlive && !isStopping) {
+                var coreAlive = runCatching { Core.isRunning() }.getOrElse { false }
+                var tproxyAlive = runCatching { TProxyService.TProxyIsRunning() }.getOrElse { false }
+                if ((!coreAlive || !tproxyAlive) && !isStopping) {
+                    delay(500L)
+                    coreAlive = runCatching { Core.isRunning() }.getOrElse { false }
+                    tproxyAlive = runCatching { TProxyService.TProxyIsRunning() }.getOrElse { false }
+                }
+                if ((!coreAlive || !tproxyAlive) && !isStopping) {
+                    TunnelState.appendLog("DEBUG", "Health check gagal (core=$coreAlive, tproxy=$tproxyAlive)")
                     val cfg = ConfigStore(this@VexotunVpnService).load()
                     if (cfg.autoReconnect) {
                         TunnelState.appendLog("WARN", "Tunnel berhenti merespons, menyambung ulang otomatis...")
