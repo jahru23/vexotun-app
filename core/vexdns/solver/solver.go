@@ -134,7 +134,11 @@ func ProbeAll(ctx context.Context, cfg Config) ([]Candidate, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			sem <- struct{}{}
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
 			defer func() { <-sem }()
 
 			emit(cfg, StatusEvent{
@@ -425,6 +429,27 @@ func sendProbe(ctx context.Context, listenPacket tunnel.PacketFactory, resolver 
 
 	dl, _ := pCtx.Deadline()
 	_ = conn.SetDeadline(dl)
+
+	probeDone := make(chan struct{})
+	probeWatchExited := make(chan struct{})
+	go func() {
+		defer close(probeWatchExited)
+		select {
+		case <-probeDone:
+			return
+		case <-pCtx.Done():
+			select {
+			case <-probeDone:
+				return
+			default:
+				_ = conn.Close()
+			}
+		}
+	}()
+	defer func() {
+		close(probeDone)
+		<-probeWatchExited
+	}()
 
 	start := time.Now()
 	if _, err := conn.WriteTo(wire, rAddr); err != nil {

@@ -3,7 +3,6 @@ package core
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -16,7 +15,7 @@ import (
 	vxtunnel "vexotun/core/vexdns/tunnel"
 )
 
-func TestDialSlowDNSVexAndScan(t *testing.T) {
+func TestDialSlowDNSVex(t *testing.T) {
 	priv, _ := vxcrypto.GeneratePrivkey()
 	pub, _ := vxcrypto.PubkeyFromPrivkey(priv)
 	pubHex := vxcrypto.EncodeKey(pub)
@@ -66,20 +65,6 @@ func TestDialSlowDNSVexAndScan(t *testing.T) {
 		DNSType:    "AUTO",
 		Nameserver: "ns-rwb.prime.biz.id",
 		PublicKey:  pubHex,
-	}
-
-	rawCfg, _ := json.Marshal(cfg)
-	scanOut := ScanSlowDNS(string(rawCfg), nil)
-	var parsed struct {
-		OK         bool   `json:"ok"`
-		Error      string `json:"error"`
-		Candidates []struct {
-			QType string `json:"qtype"`
-			MTU   int    `json:"mtu"`
-		} `json:"candidates"`
-	}
-	if err := json.Unmarshal([]byte(scanOut), &parsed); err != nil || !parsed.OK || len(parsed.Candidates) == 0 {
-		t.Fatalf("ScanSlowDNS failed: %s (%v)", scanOut, err)
 	}
 
 	conn, err := dialSlowDNS(context.Background(), cfg, nil)
@@ -235,43 +220,5 @@ func TestDialSlowDNSModeDnsttParallelResolvers(t *testing.T) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Fatalf("echo mismatch: got %q want %q", got, want)
-	}
-}
-
-func TestScanSlowDNSDnsttCompat(t *testing.T) {
-	liveAddr, pubHex, stopSrv := startDnsttOnlyTestServer(t, "ns-thirdparty.example.com")
-	defer stopSrv()
-
-	cfg := SSHConfig{
-		Host:        "127.0.0.1",
-		Port:        22,
-		Transport:   "slowdns",
-		SlowDNSMode: "auto",
-		DNSServer:   liveAddr,
-		DNSType:     "AUTO",
-		Nameserver:  "ns-thirdparty.example.com",
-		PublicKey:   pubHex,
-	}
-
-	rawCfg, _ := json.Marshal(cfg)
-	scanOut := ScanSlowDNS(string(rawCfg), nil)
-	var parsed struct {
-		OK         bool   `json:"ok"`
-		Error      string `json:"error"`
-		Candidates []struct {
-			Resolver string `json:"resolver"`
-			QType    string `json:"qtype"`
-			Mode     string `json:"mode"`
-			MTU      int    `json:"mtu"`
-		} `json:"candidates"`
-	}
-	if err := json.Unmarshal([]byte(scanOut), &parsed); err != nil {
-		t.Fatalf("unmarshal scanOut %s: %v", scanOut, err)
-	}
-	if !parsed.OK || len(parsed.Candidates) == 0 {
-		t.Fatalf("expected dnstt fallback scan to find candidate on %s, got: %s", liveAddr, scanOut)
-	}
-	if parsed.Candidates[0].Mode != "dnstt" || parsed.Candidates[0].QType != "TXT" {
-		t.Fatalf("expected first candidate mode=dnstt qtype=TXT, got: %+v", parsed.Candidates[0])
 	}
 }

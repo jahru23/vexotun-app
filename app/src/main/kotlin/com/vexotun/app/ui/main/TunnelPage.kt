@@ -23,7 +23,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandMore
@@ -99,7 +98,6 @@ internal fun TunnelPage(
     val isActive = runtime.status == ConnectionStatus.CONNECTED || runtime.status == ConnectionStatus.CONNECTING
     val context = LocalContext.current
     val isDark = LocalIsDarkTheme.current
-    var logFilter by rememberSaveable { mutableStateOf("ALL") }
     var elapsedSec by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(runtime.status, runtime.connectedAtElapsedMs) {
@@ -110,14 +108,6 @@ internal fun TunnelPage(
             }
         } else {
             elapsedSec = 0L
-        }
-    }
-
-    val visibleLogs = remember(runtime.logs, logFilter) {
-        when (logFilter) {
-            "INFO" -> runtime.logs.filter { it.level == "INFO" }
-            "ERROR" -> runtime.logs.filter { it.level == "WARN" || it.level == "ERROR" }
-            else -> runtime.logs
         }
     }
 
@@ -396,7 +386,7 @@ internal fun TunnelPage(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
                     Icons.Default.Terminal,
@@ -404,50 +394,17 @@ internal fun TunnelPage(
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(16.dp)
                 )
-                listOf("ALL" to "Semua", "INFO" to "Info", "ERROR" to "Error").forEach { (key, label) ->
-                    val selected = logFilter == key
-                    Column(
-                        modifier = Modifier
-                            .clickable { logFilter = key }
-                            .padding(horizontal = 4.dp, vertical = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = label,
-                            fontSize = 12.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        if (selected) {
-                            Spacer(Modifier.height(2.dp))
-                            Box(
-                                modifier = Modifier
-                                    .width(22.dp)
-                                    .height(2.dp)
-                                    .background(MaterialTheme.colorScheme.primary)
-                            )
-                        }
-                    }
-                }
+                Text(
+                    text = "Log",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
             }
             Row {
                 IconButton(
                     onClick = {
-                        val debugText = TunnelState.readDebugLog()
-                        val text = debugText.ifBlank {
-                            runtime.logs.joinToString("\n") { "[${it.timestamp}] ${it.message}" }
-                        }
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("vexotun_debug_logs", text))
-                        Toast.makeText(context, "Log debug disalin", Toast.LENGTH_SHORT).show()
-                    },
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(Icons.Default.BugReport, contentDescription = "Salin Log Debug", modifier = Modifier.size(17.dp))
-                }
-                IconButton(
-                    onClick = {
-                        val text = visibleLogs.joinToString("\n") { "[${it.timestamp}] ${it.message}" }
+                        val text = runtime.logs.joinToString("\n") { "[${it.timestamp}] ${it.message}" }
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         cm.setPrimaryClip(ClipData.newPlainText("vexotun_logs", text))
                         Toast.makeText(context, "Log disalin", Toast.LENGTH_SHORT).show()
@@ -473,9 +430,9 @@ internal fun TunnelPage(
                 .weight(1f)
                 .background(LogConsoleBg)
         ) {
-            if (visibleLogs.isEmpty()) {
+            if (runtime.logs.isEmpty()) {
                 Text(
-                    text = if (logFilter == "ALL") "Belum ada log." else "Tidak ada log untuk filter ini.",
+                    text = "Belum ada log.",
                     style = MaterialTheme.typography.bodySmall,
                     color = LogInfoFg.copy(alpha = 0.7f),
                     modifier = Modifier
@@ -489,7 +446,7 @@ internal fun TunnelPage(
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    itemsIndexed(visibleLogs, key = { idx, entry -> "${idx}_${entry.id}" }) { _, entry ->
+                    itemsIndexed(runtime.logs, key = { idx, entry -> "${idx}_${entry.id}" }) { _, entry ->
                         val color = when (entry.level) {
                             "ERROR" -> LogErrorFg
                             "WARN" -> LogWarnFg

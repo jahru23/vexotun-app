@@ -260,8 +260,28 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 		}
 	}
 	_ = kcpConn.SetDeadline(time.Now().Add(handshakeTimeout))
+	hsDone := make(chan struct{})
+	hsWatchExited := make(chan struct{})
+	go func() {
+		defer close(hsWatchExited)
+		select {
+		case <-hsDone:
+			return
+		case <-ctx.Done():
+			select {
+			case <-hsDone:
+				return
+			default:
+				_ = kcpConn.Close()
+				_ = ttConn.Close()
+				closeTargets()
+			}
+		}
+	}()
 	noiseRW, err := vxcrypto.WrapClient(kcpConn, cfg.Pubkey)
 	if err != nil {
+		close(hsDone)
+		<-hsWatchExited
 		_ = kcpConn.SetDeadline(time.Time{})
 		_ = c.Close()
 		return nil, fmt.Errorf("tunnel: noise handshake (%s mtu=%d): %w", dnswire.RecordTypeString(cfg.QType), sessionMTU, err)
@@ -274,6 +294,8 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 	smuxCfg.KeepAliveTimeout = cfg.IdleTimeout
 	smuxCfg.MaxStreamBuffer = 1 * 1024 * 1024
 	sess, err := smux.Client(noiseRW, smuxCfg)
+	close(hsDone)
+	<-hsWatchExited
 	if err != nil {
 		_ = c.Close()
 		return nil, fmt.Errorf("tunnel: smux init: %w", err)

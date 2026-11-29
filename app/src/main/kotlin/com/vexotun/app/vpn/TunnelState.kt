@@ -40,7 +40,6 @@ object VpnIpc {
     const val MSG_APPEND_LOG = 3
     const val MSG_CLEAR_LOGS = 4
     const val MSG_PING_SOCKS = 5
-    const val MSG_SCAN_SLOWDNS = 6
     const val MSG_FETCH_SOCKS = 8
     const val MSG_SPEED_SOCKS = 9
 
@@ -51,7 +50,6 @@ object VpnIpc {
     const val MSG_LOG_APPENDED = 13
     const val MSG_LOGS_CLEARED = 14
     const val MSG_PING_RESULT = 15
-    const val MSG_SCAN_RESULT = 16
     const val MSG_FETCH_RESULT = 17
     const val MSG_SPEED_RESULT = 18
 }
@@ -139,7 +137,6 @@ object TunnelState {
     private var bindRequested = false
 
     private val pendingPings = ConcurrentHashMap<Int, CompletableDeferred<Int>>()
-    private val pendingScans = ConcurrentHashMap<Int, CompletableDeferred<String>>()
     private val pendingFetches = ConcurrentHashMap<Int, CompletableDeferred<Result<String>>>()
     private val pendingSpeeds = ConcurrentHashMap<Int, CompletableDeferred<String>>()
 
@@ -190,11 +187,6 @@ object TunnelState {
                 }
                 VpnIpc.MSG_PING_RESULT -> {
                     pendingPings.remove(msg.arg1)?.complete(msg.arg2)
-                }
-                VpnIpc.MSG_SCAN_RESULT -> {
-                    val res = msg.data.getString("result")
-                        ?: "{\"ok\":false,\"error\":\"Respon scan kosong\"}"
-                    pendingScans.remove(msg.arg1)?.complete(res)
                 }
                 VpnIpc.MSG_FETCH_RESULT -> {
                     val ok = msg.data.getBoolean("ok", false)
@@ -314,21 +306,6 @@ object TunnelState {
         return withTimeoutOrNull(timeoutMs) { deferred.await() } ?: run {
             pendingPings.remove(reqId)
             -1
-        }
-    }
-
-    suspend fun scanSlowDns(payloadJson: String, timeoutMs: Long = 45000L): String {
-        val reqId = nextReqId.getAndIncrement()
-        val deferred = CompletableDeferred<String>()
-        pendingScans[reqId] = deferred
-        val bundle = Bundle().apply { putString("payload", payloadJson) }
-        if (!sendToService(VpnIpc.MSG_SCAN_SLOWDNS, arg1 = reqId, data = bundle, replyTo = uiReplyMessenger)) {
-            pendingScans.remove(reqId)
-            return "{\"ok\":false,\"error\":\"Layanan core VPN belum siap\"}"
-        }
-        return withTimeoutOrNull(timeoutMs) { deferred.await() } ?: run {
-            pendingScans.remove(reqId)
-            "{\"ok\":false,\"error\":\"Timeout memindai DNS\"}"
         }
     }
 
@@ -487,6 +464,10 @@ object TunnelState {
         }
     }
 
+    fun markStoppingOptimistic() {
+        applyStatusLocal(ConnectionStatus.DISCONNECTED, "Terputus")
+    }
+
     fun setStatus(status: ConnectionStatus, message: String) {
         val ts = if (status == ConnectionStatus.CONNECTED) SystemClock.elapsedRealtime() else 0L
         applyStatusLocal(status, message, ts)
@@ -568,7 +549,6 @@ object TunnelState {
         }
         val ts = currentLogTime()
         writeDebugFile(norm, message, ts)
-        if (norm == "DEBUG") return
 
         val entry = LogEntry(id = nextLogId.getAndIncrement(), level = norm, message = message, timestamp = ts)
         appendLocalLogEntry(entry)
@@ -601,16 +581,8 @@ object TunnelState {
         }
     }
 
-    fun readDebugLog(): String {
-        val file = debugLogFile ?: return ""
-        return runCatching {
-            if (!file.exists()) "" else file.readText()
-        }.getOrElse { "" }
-    }
-
-    fun ensureInitialLogs(messages: List<String>, debugMessages: List<String> = emptyList()) {
+    fun ensureInitialLogs(messages: List<String>) {
         val time = currentLogTime()
-        debugMessages.forEach { writeDebugFile("DEBUG", it, time) }
         _state.update { current ->
             if (current.logs.isNotEmpty()) return@update current
             messages.forEach { writeDebugFile("INFO", it, time) }

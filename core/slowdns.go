@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net"
 	"sort"
@@ -427,96 +426,6 @@ func dialSlowDNS(ctx context.Context, cfg SSHConfig, protector SocketProtector) 
 	return dialSlowDNSLegacy(ctx, cfg, ns, pubHex, resolvers, protector)
 }
 
-// ScanSlowDNS probes all configured resolvers and 11 QTYPEs (VexDNS + standard dnstt fallback) and returns JSON.
-func ScanSlowDNS(configJSON string, protector SocketProtector) string {
-	type scanCandidate struct {
-		Resolver     string `json:"resolver"`
-		QType        string `json:"qtype"`
-		Mode         string `json:"mode,omitempty"`
-		MTU          int    `json:"mtu"`
-		PayloadBytes int    `json:"payloadBytes"`
-		QueryCap     int    `json:"queryCap"`
-		RTTMs        int64  `json:"rttMs"`
-	}
-	type scanResult struct {
-		OK         bool            `json:"ok"`
-		Candidates []scanCandidate `json:"candidates"`
-		Error      string          `json:"error,omitempty"`
-	}
-	encode := func(r scanResult) string {
-		b, _ := json.Marshal(r)
-		return string(b)
-	}
-
-	var cfg SSHConfig
-	if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil {
-		return encode(scanResult{OK: false, Error: err.Error()})
-	}
-	ns := strings.TrimSpace(cfg.Nameserver)
-	domain, err := dnswire.ParseName(ns)
-	if err != nil || len(domain) == 0 {
-		return encode(scanResult{OK: false, Error: "Nameserver (NS) belum valid"})
-	}
-	pubHex := strings.TrimSpace(cfg.PublicKey)
-	pubkey, err := vxcrypto.DecodeKey(pubHex)
-	if err != nil {
-		return encode(scanResult{OK: false, Error: "Public Key tidak valid"})
-	}
-	resolvers := buildSlowDNSResolvers(cfg)
-	dnsMode := strings.ToLower(strings.TrimSpace(cfg.SlowDNSMode))
-	out := make([]scanCandidate, 0, 8)
-	var lastErr error
-
-	if dnsMode != "dnstt" {
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-		cands, perr := solver.ProbeAll(ctx, solver.Config{
-			Resolvers:    resolvers,
-			Domain:       domain,
-			Pubkey:       pubkey,
-			ProbeTimeout: 1200 * time.Millisecond,
-			ListenPacket: makeProtectedPacketFactory(protector),
-		})
-		cancel()
-		lastErr = perr
-		for _, c := range cands {
-			out = append(out, scanCandidate{
-				Resolver:     c.Resolver,
-				QType:        strings.ToUpper(c.QTypeName),
-				Mode:         "vexdns",
-				MTU:          c.DownBudget,
-				PayloadBytes: c.PayloadBytes,
-				QueryCap:     c.MaxQueryUDP,
-				RTTMs:        c.RTT.Milliseconds(),
-			})
-		}
-	}
-
-	if dnsMode == "dnstt" || (dnsMode != "vexdns" && len(out) == 0) {
-		dnsttCands, derr := scanLegacyDnsttCandidates(context.Background(), cfg, ns, pubHex, resolvers, protector)
-		if derr != nil && lastErr == nil {
-			lastErr = derr
-		}
-		for _, dc := range dnsttCands {
-			out = append(out, scanCandidate{
-				Resolver: dc.resolver,
-				QType:    dc.qtype,
-				Mode:     "dnstt",
-				MTU:      dc.mtu,
-				RTTMs:    dc.rttMs,
-			})
-		}
-	}
-
-	if len(out) == 0 {
-		errMsg := "Tidak ada jalur DNS yang merespons"
-		if lastErr != nil {
-			errMsg = lastErr.Error()
-		}
-		return encode(scanResult{OK: false, Error: errMsg})
-	}
-	return encode(scanResult{OK: true, Candidates: out})
-}
-
 // --- Legacy dnstt fallback (for older dnstt-server / non-vexdns servers) ---
 
 func dnsNameCapacity(domain dns.Name) int {
@@ -544,81 +453,6 @@ func parseLegacySlowDNSType(raw string) (uint16, string) {
 	default:
 		return dns.RRTypeTXT, "TXT"
 	}
-}
-
-type dnsttScanCandidate struct {
-	resolver string
-	qtype    string
-	mtu      int
-	rttMs    int64
-}
-
-func scanLegacyDnsttCandidates(
-	parentCtx context.Context,
-	cfg SSHConfig,
-	ns string,
-	pubHex string,
-	resolvers []string,
-	protector SocketProtector,
-) ([]dnsttScanCandidate, error) {
-	domain, err := dns.ParseName(ns)
-	if err != nil {
-		return nil, fmt.Errorf("nameserver tidak valid (%s): %w", ns, err)
-	}
-	pubkey, err := noise.DecodeKey(pubHex)
-	if err != nil {
-		return nil, fmt.Errorf("public key tidak valid: %w", err)
-	}
-	mtu := dnsNameCapacity(domain) - 8 - 1 - numPadding - 1
-	if mtu < 80 {
-		return nil, fmt.Errorf("domain %s terlalu panjang (MTU=%d)", ns, mtu)
-	}
-
-	rawType := strings.ToUpper(strings.TrimSpace(cfg.DNSType))
-	qtypeName := "TXT"
-	if rawType == "NULL" || rawType == "CNAME" || rawType == "NS" || rawType == "A" || rawType == "MX" {
-		qtypeName = rawType
-	}
-
-	ctx, cancel := context.WithTimeout(parentCtx, 15500*time.Millisecond)
-	defer cancel()
-
-	ch := make(chan dnsttScanCandidate, len(resolvers))
-	var wg sync.WaitGroup
-	for _, res := range resolvers {
-		res := res
-		remoteAddr, rerr := net.ResolveUDPAddr("udp", res)
-		if rerr != nil {
-			continue
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			start := time.Now()
-			conn, derr := dialLegacySlowDNSType(ctx, ns, domain, pubkey, res, remoteAddr, mtu, qtypeName, 15*time.Second, protector)
-			if derr != nil {
-				return
-			}
-			_ = conn.Close()
-			ch <- dnsttScanCandidate{
-				resolver: res,
-				qtype:    qtypeName,
-				mtu:      mtu,
-				rttMs:    time.Since(start).Milliseconds(),
-			}
-		}()
-	}
-	wg.Wait()
-	close(ch)
-
-	var out []dnsttScanCandidate
-	for c := range ch {
-		out = append(out, c)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].rttMs < out[j].rttMs
-	})
-	return out, nil
 }
 
 func dialSlowDNSLegacyParallelBatch(

@@ -48,33 +48,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
-
-@Serializable
-data class SlowDnsScanCandidateUi(
-    val resolver: String = "",
-    val qtype: String = "",
-    val mode: String = "",
-    val mtu: Int = 0,
-    val payloadBytes: Int = 0,
-    val queryCap: Int = 0,
-    val rttMs: Long = 0
-)
-
-@Serializable
-private data class SlowDnsScanResponseUi(
-    val ok: Boolean = false,
-    val candidates: List<SlowDnsScanCandidateUi>? = emptyList(),
-    val error: String = ""
-)
-
-data class SlowDnsScanState(
-    val isScanning: Boolean = false,
-    val candidates: List<SlowDnsScanCandidateUi> = emptyList(),
-    val error: String? = null
-)
 
 data class InstalledApp(
     val packageName: String,
@@ -108,73 +81,12 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
     private val _pendingExternalPinUri = MutableStateFlow<Uri?>(null)
     val pendingExternalPinUri: StateFlow<Uri?> = _pendingExternalPinUri.asStateFlow()
 
-    private val _dnsScanState = MutableStateFlow(SlowDnsScanState())
-    val dnsScanState: StateFlow<SlowDnsScanState> = _dnsScanState.asStateFlow()
-
-    private val scanJson = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-        coerceInputValues = true
-        explicitNulls = false
-    }
-
     fun requestPinForUri(uri: Uri) {
         _pendingExternalPinUri.value = uri
     }
 
     fun clearPendingExternalPinUri() {
         _pendingExternalPinUri.value = null
-    }
-
-    fun scanSlowDns(ssh: SshProfile) {
-        if (_dnsScanState.value.isScanning) return
-        _dnsScanState.value = SlowDnsScanState(isScanning = true)
-        viewModelScope.launch {
-            val ctx = getApplication<Application>()
-            val underlying = withContext(Dispatchers.IO) {
-                VexotunVpnService.buildSlowDnsFallbackResolvers(
-                    ctx,
-                    ssh.host.trim(),
-                    ssh.nameserver.trim()
-                )
-            }
-            val payload = CoreSshPayload(
-                host = ssh.host.trim(),
-                port = if (ssh.port > 0) ssh.port else 443,
-                username = ssh.username,
-                password = ssh.password,
-                privateKey = ssh.privateKey,
-                transport = ssh.transport.wireValue,
-                proxyHost = "",
-                proxyPort = 8080,
-                sni = "",
-                payload = "",
-                wsPath = "",
-                wsHost = "",
-                dnsServer = ssh.dnsServer.trim().ifBlank { "Auto" },
-                fallbackDns = underlying,
-                dnsType = ssh.dnsType.wireValue,
-                nameserver = ssh.nameserver.trim(),
-                publicKey = ssh.publicKey.trim(),
-                slowDnsMode = ssh.slowDnsMode
-            )
-            val rawJson = withContext(Dispatchers.IO) {
-                TunnelState.scanSlowDns(scanJson.encodeToString(payload))
-            }
-            val resp = runCatching { scanJson.decodeFromString<SlowDnsScanResponseUi>(rawJson) }
-                .getOrElse { SlowDnsScanResponseUi(ok = false, error = it.message ?: "Parse gagal") }
-            _dnsScanState.value = if (resp.ok) {
-                SlowDnsScanState(
-                    isScanning = false,
-                    candidates = resp.candidates.orEmpty().take(8)
-                )
-            } else {
-                SlowDnsScanState(
-                    isScanning = false,
-                    error = resp.error.ifBlank { "Tidak ada jalur DNS yang merespons" }
-                )
-            }
-        }
     }
 
     init {
@@ -228,13 +140,9 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
         val netSummary = if (localIp != "-") "$networkLine • $localIp" else networkLine
         TunnelState.ensureInitialLogs(
             messages = listOf(
-                "Perangkat: $deviceLine • Android ${Build.VERSION.RELEASE} ($abi)",
-                "Jaringan: $netSummary"
-            ),
-            debugMessages = listOf(
                 "App: Vexotun $versionName ($versionCode)",
-                "Device: $deviceLine | $osLine",
-                "Network: $networkLine | Local IP: $localIp"
+                "Perangkat: $deviceLine (${Build.DEVICE}) • $osLine",
+                "Jaringan: $netSummary"
             )
         )
     }
@@ -278,7 +186,6 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
 
     fun selectProfile(profileId: String) {
         if (isTunnelBusy()) return
-        _dnsScanState.value = SlowDnsScanState()
         updateConfig { it.copy(activeProfileId = profileId) }
     }
 
@@ -300,7 +207,6 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun createProfile(mode: TunnelMode): String {
-        _dnsScanState.value = SlowDnsScanState()
         val count = _config.value.profiles.count { it.mode == mode } + 1
         val newProfile = TunnelProfile(
             name = "${mode.label} #$count",
@@ -453,6 +359,7 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun stopVpn() {
+        TunnelState.markStoppingOptimistic()
         VexotunVpnService.stop(getApplication())
     }
 

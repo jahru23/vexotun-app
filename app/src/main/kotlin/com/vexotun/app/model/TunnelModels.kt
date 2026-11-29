@@ -86,7 +86,7 @@ data class SshProfile(
     val wsHost: String = "",
     val wsRawUpgrade: Boolean = false,
     val udpgwPort: Int = 0,
-    val dnsServer: String = "Auto",
+    val dnsServer: String = "",
     val dnsType: SlowDnsRecordType = SlowDnsRecordType.AUTO,
     val nameserver: String = "",
     val publicKey: String = "",

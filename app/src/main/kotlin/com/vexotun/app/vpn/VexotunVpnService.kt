@@ -81,6 +81,9 @@ class VexotunVpnService : VpnService() {
     @Volatile
     private var isStopping: Boolean = false
 
+    @Volatile
+    private var connectionGeneration: Long = 0L
+
     private val ipcHandler = object : Handler(Looper.getMainLooper()) {
         override fun handleMessage(msg: Message) {
             when (msg.what) {
@@ -104,23 +107,6 @@ class VexotunVpnService : VpnService() {
                         runCatching {
                             replyTo.send(Message.obtain(null, VpnIpc.MSG_PING_RESULT, reqId, ms))
                         }
-                    }
-                }
-                VpnIpc.MSG_SCAN_SLOWDNS -> {
-                    val reqId = msg.arg1
-                    val payload = msg.data.getString("payload") ?: ""
-                    val replyTo = msg.replyTo ?: return
-                    serviceScope.launch {
-                        val res = runCatching {
-                            Core.scanSlowDNS(payload, null)
-                        }.getOrElse {
-                            "{\"ok\":false,\"error\":${org.json.JSONObject.quote(it.message ?: "gagal scan")}}"
-                        }
-                        val b = Bundle().apply { putString("result", res) }
-                        val reply = Message.obtain(null, VpnIpc.MSG_SCAN_RESULT, reqId, 0).apply {
-                            data = b
-                        }
-                        runCatching { replyTo.send(reply) }
                     }
                 }
                 VpnIpc.MSG_FETCH_SOCKS -> {
@@ -185,6 +171,9 @@ class VexotunVpnService : VpnService() {
         when (intent?.action) {
             ACTION_STOP -> {
                 isStopping = true
+                connectionGeneration++
+                TunnelState.setStatus(ConnectionStatus.DISCONNECTED, "Terputus")
+                stopForeground(STOP_FOREGROUND_REMOVE)
                 stopTunnel()
                 return START_NOT_STICKY
             }
@@ -206,36 +195,38 @@ class VexotunVpnService : VpnService() {
     }
 
     private fun reconnectTunnel() {
+        val gen = ++connectionGeneration
         val prev = startJob
         startJob = null
         prev?.cancel()
-        runCatching { Core.stop() }
         startJob = serviceScope.launch {
+            runCatching { Core.stop() }
             lifecycleMutex.withLock {
-                if (isStopping || !isActive) return@withLock
+                if (isStopping || !isActive || gen != connectionGeneration) return@withLock
                 TunnelState.appendLog("INFO", "Menyambung ulang...")
                 cleanupResources(cancelReconnect = false)
-                if (isStopping || !isActive) return@withLock
+                if (isStopping || !isActive || gen != connectionGeneration) return@withLock
                 val config = ConfigStore(this@VexotunVpnService).load()
-                executeStartTunnel(config)
+                executeStartTunnel(config, gen)
             }
         }
     }
 
     private fun startTunnel(config: VexotunConfig) {
+        val gen = ++connectionGeneration
         val prev = startJob
         startJob = null
         prev?.cancel()
-        runCatching { Core.stop() }
         startJob = serviceScope.launch {
+            runCatching { Core.stop() }
             lifecycleMutex.withLock {
-                if (isStopping || !isActive) return@withLock
-                executeStartTunnel(config)
+                if (isStopping || !isActive || gen != connectionGeneration) return@withLock
+                executeStartTunnel(config, gen)
             }
         }
     }
 
-    private suspend fun executeStartTunnel(config: VexotunConfig) {
+    private suspend fun executeStartTunnel(config: VexotunConfig, gen: Long) {
             val profile = config.activeProfile()
             if (profile == null) {
                 TunnelState.setStatus(ConnectionStatus.ERROR, "Belum ada config yang dipilih")
@@ -331,7 +322,7 @@ class VexotunVpnService : VpnService() {
                         dnsType = profile.ssh.dnsType.wireValue,
                         nameserver = profile.ssh.nameserver.trim(),
                         publicKey = profile.ssh.publicKey.trim(),
-                        slowDnsMode = profile.ssh.slowDnsMode
+                        slowDnsMode = "auto"
                     ),
                     xrayConfigJson = xrayJson,
                     xrayPayload = xrayPayload,
@@ -349,7 +340,7 @@ class VexotunVpnService : VpnService() {
                 Core.prepare(json.encodeToString(coreConfig), protector, logger)
 
                 currentCoroutineContext().ensureActive()
-                if (isStopping) {
+                if (isStopping || gen != connectionGeneration) {
                     runCatching { Core.stop() }
                     return
                 }
@@ -371,7 +362,7 @@ class VexotunVpnService : VpnService() {
                 applySplitTunneling(builder, config)
 
                 currentCoroutineContext().ensureActive()
-                if (isStopping) {
+                if (isStopping || gen != connectionGeneration) {
                     runCatching { Core.stop() }
                     return
                 }
@@ -399,9 +390,10 @@ class VexotunVpnService : VpnService() {
                     registerNetworkCallback()
                 }
             } catch (t: Throwable) {
-                if (t is CancellationException) {
+                if (t is CancellationException || isStopping || gen != connectionGeneration) {
                     cleanupResources(cancelReconnect = false)
-                    throw t
+                    if (t is CancellationException) throw t
+                    return
                 }
                 val rawErr = t.message.orEmpty()
                 val friendlyErr = friendlyTunnelError(rawErr)
@@ -484,8 +476,12 @@ class VexotunVpnService : VpnService() {
         val prev = startJob
         startJob = null
         prev?.cancel()
-        runCatching { Core.stop() }
+        statsJob?.cancel()
+        statsJob = null
+        reconnectJob?.cancel()
+        reconnectJob = null
         serviceScope.launch {
+            runCatching { Core.stop() }
             lifecycleMutex.withLock {
                 TunnelState.appendLog("DEBUG", "Memutus koneksi...")
                 cleanupResources()

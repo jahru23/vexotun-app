@@ -97,7 +97,6 @@ fun MainScreen(
     val isPinging by viewModel.isPinging.collectAsStateWithLifecycle()
     val isBatchPinging by viewModel.isBatchPinging.collectAsStateWithLifecycle()
     val pingResults by viewModel.pingResults.collectAsStateWithLifecycle()
-    val dnsScanState by viewModel.dnsScanState.collectAsStateWithLifecycle()
 
     val navStack = remember { mutableStateListOf(NavEntry(AppPage.TUNNEL)) }
     val currentNav = navStack.lastOrNull() ?: NavEntry(AppPage.TUNNEL)
@@ -436,8 +435,6 @@ fun MainScreen(
                         ConfigEditorPage(
                             profile = editTarget,
                             isLockedByVpn = isTunnelBusy && config.activeProfile()?.id == editTarget.id,
-                            dnsScanState = dnsScanState,
-                            onScanDns = viewModel::scanSlowDns,
                             onUpdateProfile = { transform ->
                                 viewModel.updateProfile(editTarget.id, transform)
                             },

@@ -1,8 +1,5 @@
 package com.vexotun.app.ui.main
 
-import android.content.ClipboardManager
-import android.content.Context
-import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -23,11 +20,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.NetworkPing
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -72,8 +67,6 @@ import com.vexotun.app.model.XrayTransport
 internal fun ConfigEditorPage(
     profile: TunnelProfile,
     isLockedByVpn: Boolean = false,
-    dnsScanState: SlowDnsScanState = SlowDnsScanState(),
-    onScanDns: (SshProfile) -> Unit = {},
     onUpdateProfile: ((TunnelProfile) -> TunnelProfile) -> Unit,
     onDone: () -> Unit
 ) {
@@ -133,8 +126,6 @@ internal fun ConfigEditorPage(
         } else {
             SshProfileEditor(
                 profile = profile,
-                dnsScanState = dnsScanState,
-                onScanDns = onScanDns,
                 onUpdateProfile = guardedUpdate
             )
         }
@@ -644,47 +635,9 @@ internal fun XrayProfileEditor(
 @Composable
 internal fun SshProfileEditor(
     profile: TunnelProfile,
-    dnsScanState: SlowDnsScanState,
-    onScanDns: (SshProfile) -> Unit,
     onUpdateProfile: ((TunnelProfile) -> TunnelProfile) -> Unit
 ) {
-    val context = LocalContext.current
     val s = profile.ssh
-
-    OutlinedButton(
-        onClick = {
-            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val clip = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-            val parsed = parseSshAccountPaste(clip)
-            if (parsed != null) {
-                onUpdateProfile { p ->
-                    val isSd = parsed.nameserver.isNotBlank() || parsed.publicKey.isNotBlank()
-                    p.copy(
-                        ssh = p.ssh.copy(
-                            host = parsed.host.ifBlank { p.ssh.host },
-                            port = if (parsed.port > 0) parsed.port else p.ssh.port,
-                            username = parsed.username.ifBlank { p.ssh.username },
-                            password = parsed.password.ifBlank { p.ssh.password },
-                            transport = if (isSd) SshTransport.SLOWDNS else p.ssh.transport,
-                            dnsServer = if (isSd) "Auto" else p.ssh.dnsServer,
-                            dnsType = if (isSd) SlowDnsRecordType.AUTO else p.ssh.dnsType,
-                            nameserver = parsed.nameserver.ifBlank { p.ssh.nameserver },
-                            publicKey = parsed.publicKey.ifBlank { p.ssh.publicKey }
-                        )
-                    )
-                }
-                Toast.makeText(context, "Akun SSH ditempel", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(context, "Format akun SSH di clipboard tidak dikenali", Toast.LENGTH_SHORT).show()
-            }
-        },
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(8.dp)
-    ) {
-        Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(6.dp))
-        Text("Tempel Akun SSH")
-    }
 
     EditorSection(title = "Server & Akun SSH", initiallyExpanded = true) {
         CompactDropdown(
@@ -743,15 +696,7 @@ internal fun SshProfileEditor(
     }
 
     if (s.transport == SshTransport.SLOWDNS) {
-        EditorSection(title = "SlowDNS & Scan", initiallyExpanded = true) {
-            val dnsModes = listOf("auto" to "Auto (VexDNS + dnstt)", "dnstt" to "Standar dnstt", "vexdns" to "VexDNS")
-            CompactDropdown(
-                label = "Protokol SlowDNS",
-                selectedLabel = dnsModes.firstOrNull { it.first == s.slowDnsMode }?.second ?: "Auto (VexDNS + dnstt)",
-                options = dnsModes,
-                optionLabel = { it.second },
-                onSelect = { (k, _) -> onUpdateProfile { it.copy(ssh = it.ssh.copy(slowDnsMode = k)) } }
-            )
+        EditorSection(title = "SlowDNS", initiallyExpanded = true) {
             CompactDropdown(
                 label = "Tipe Record DNS",
                 selectedLabel = s.dnsType.label,
@@ -762,8 +707,7 @@ internal fun SshProfileEditor(
             OutlinedTextField(
                 value = s.dnsServer,
                 onValueChange = { v -> onUpdateProfile { it.copy(ssh = it.ssh.copy(dnsServer = v.replace("\n", ""))) } },
-                label = { Text("DNS Resolver (opsional)") },
-                placeholder = { Text("Auto (atau pisah koma: 1.1.1.1,8.8.8.8)") },
+                label = { Text("DNS Resolver") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -781,66 +725,6 @@ internal fun SshProfileEditor(
                 maxLines = 2,
                 modifier = Modifier.fillMaxWidth()
             )
-            OutlinedButton(
-                onClick = { onScanDns(s) },
-                enabled = !dnsScanState.isScanning && s.nameserver.isNotBlank() && s.publicKey.isNotBlank(),
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(8.dp)
-            ) {
-                Icon(Icons.Default.NetworkPing, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(if (dnsScanState.isScanning) "Memindai DNS..." else "Tes / Scan Resolver DNS")
-            }
-            if (dnsScanState.error != null) {
-                Text(dnsScanState.error, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-            }
-            if (dnsScanState.candidates.isNotEmpty()) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Text(
-                    "Jalur Tembus (${dnsScanState.candidates.size}), ketuk untuk pakai:",
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.sp
-                )
-                dnsScanState.candidates.forEachIndexed { idx, cand ->
-                    val modeTag = if (cand.mode.isNotBlank()) " [${cand.mode}]" else ""
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                val mapped = SlowDnsRecordType.entries.firstOrNull {
-                                    it.wireValue.equals(cand.qtype, ignoreCase = true)
-                                } ?: SlowDnsRecordType.AUTO
-                                onUpdateProfile {
-                                    it.copy(
-                                        ssh = it.ssh.copy(
-                                            dnsServer = cand.resolver,
-                                            dnsType = mapped,
-                                            slowDnsMode = cand.mode.ifBlank { it.ssh.slowDnsMode }
-                                        )
-                                    )
-                                }
-                                Toast.makeText(
-                                    context,
-                                    "Dipakai: ${cand.qtype} via ${cand.resolver}",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                            .padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            "#${idx + 1} ${cand.qtype}$modeTag • ${cand.resolver}",
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        Text(
-                            "MTU ${cand.mtu} (${cand.rttMs}ms)",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-            }
         }
     }
 
@@ -940,64 +824,5 @@ internal fun SshProfileEditor(
                 modifier = Modifier.fillMaxWidth()
             )
         }
-    }
-}
-
-internal fun parseSshAccountPaste(raw: String): SshProfile? {
-    val text = raw.trim()
-    if (text.isBlank()) return null
-
-    val clean = text.removePrefix("ssh://").trim()
-    if (clean.contains("@") && !clean.contains("\n")) {
-        val parts = clean.split("@", limit = 2)
-        val left = parts[0].split(":", limit = 2)
-        val right = parts[1].split(":", limit = 2)
-        if (left.size == 2 && right.size == 2) {
-            val leftPort = left[1].toIntOrNull()
-            val rightPort = right[1].toIntOrNull()
-            return if (leftPort != null) {
-                SshProfile(host = left[0].trim(), port = leftPort, username = right[0].trim(), password = right[1].trim())
-            } else if (rightPort != null) {
-                SshProfile(host = right[0].trim(), port = rightPort, username = left[0].trim(), password = left[1].trim())
-            } else null
-        }
-    }
-
-    var host = ""
-    var port = 0
-    var user = ""
-    var pass = ""
-    var ns = ""
-    var pubkey = ""
-    text.lines().forEach { line ->
-        val idx = line.indexOf(':')
-        if (idx > 0) {
-            val key = line.substring(0, idx).trim().lowercase()
-            val value = line.substring(idx + 1).trim()
-            when {
-                key in listOf("host", "server", "ip", "domain", "address") -> if (host.isBlank()) host = value
-                key == "port" -> if (port == 0) port = value.filter(Char::isDigit).toIntOrNull() ?: 0
-                key in listOf("user", "username") -> if (user.isBlank()) user = value
-                key in listOf("pass", "password", "sandi") -> if (pass.isBlank()) pass = value
-                key in listOf("ns", "nameserver", "slowdns ns") -> if (ns.isBlank()) ns = value
-                key in listOf("pubkey", "public key", "publickey", "key") -> if (pubkey.isBlank()) pubkey = value
-            }
-        }
-    }
-    return if (host.isNotBlank() || user.isNotBlank() || ns.isNotBlank()) {
-        val isSd = ns.isNotBlank() || pubkey.isNotBlank()
-        SshProfile(
-            host = host,
-            port = if (port > 0) port else 443,
-            username = user,
-            password = pass,
-            transport = if (isSd) SshTransport.SLOWDNS else SshTransport.HTTP_PROXY,
-            dnsServer = if (isSd) "Auto" else "8.8.8.8",
-            dnsType = if (isSd) SlowDnsRecordType.AUTO else SlowDnsRecordType.TXT,
-            nameserver = ns,
-            publicKey = pubkey
-        )
-    } else {
-        null
     }
 }
