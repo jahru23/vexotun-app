@@ -316,7 +316,7 @@ class VexotunVpnService : VpnService() {
                         wsPath = profile.ssh.wsPath.trim(),
                         wsHost = profile.ssh.wsHost.trim(),
                         wsRawUpgrade = profile.ssh.wsRawUpgrade,
-                        udpgwPort = profile.ssh.udpgwPort,
+                        udpgwPort = config.udpgwPort,
                         dnsServer = profile.ssh.dnsServer.trim().ifBlank { "Auto" },
                         fallbackDns = underlyingDns,
                         dnsType = profile.ssh.dnsType.wireValue,

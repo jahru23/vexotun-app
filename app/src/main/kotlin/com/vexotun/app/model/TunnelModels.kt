@@ -198,7 +198,8 @@ data class VexotunConfig(
     val allowLan: Boolean = false,
     val verifyXrayConnection: Boolean = true,
     val allowIpv6Routing: Boolean = false,
-    val useDohDns: Boolean = false
+    val useDohDns: Boolean = false,
+    val udpgwPort: Int = 7300
 ) {
     fun activeProfile(): TunnelProfile? =
         profiles.firstOrNull { it.id == activeProfileId } ?: profiles.firstOrNull()

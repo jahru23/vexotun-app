@@ -416,6 +416,28 @@ internal fun SettingsPage(
                 }
             }
         }
+
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("SSH UDP Forwarding", fontWeight = FontWeight.SemiBold)
+                NumericTextField(
+                    value = config.udpgwPort,
+                    defaultValue = 7300,
+                    onValueChange = { p -> onUpdateConfig { it.copy(udpgwPort = p) } },
+                    label = "Port UDPGW (0 = mati, default 7300)",
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
     }
 }
 

@@ -354,16 +354,6 @@ internal fun XrayProfileEditor(
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
-        if (x.protocol == XrayProtocol.VLESS) {
-            val flowOptions = listOf("", "xtls-rprx-vision", "xtls-rprx-vision-udp443")
-            CompactDropdown(
-                label = "Flow",
-                selectedLabel = x.flow.ifBlank { "Tidak ada" },
-                options = flowOptions,
-                optionLabel = { it.ifBlank { "Tidak ada" } },
-                onSelect = { f -> onUpdateProfile { it.copy(xray = it.xray.copy(flow = f)) } }
-            )
-        }
         if (x.protocol == XrayProtocol.VMESS) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CompactDropdown(
@@ -486,28 +476,6 @@ internal fun XrayProfileEditor(
             )
         }
         if (secMode == XraySecurityMode.TLS) {
-            OutlinedTextField(
-                value = x.alpn,
-                onValueChange = { v -> onUpdateProfile { it.copy(xray = it.xray.copy(alpn = v.replace("\n", ""))) } },
-                label = { Text("ALPN (opsional, pisah koma)") },
-                placeholder = { Text("h2,http/1.1") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = x.verifyPeerCertByName,
-                onValueChange = { v -> onUpdateProfile { it.copy(xray = it.xray.copy(verifyPeerCertByName = v.trim())) } },
-                label = { Text("Verify Cert Name / vcn (opsional)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = x.pinnedPeerCertSha256,
-                onValueChange = { v -> onUpdateProfile { it.copy(xray = it.xray.copy(pinnedPeerCertSha256 = v.trim())) } },
-                label = { Text("Pinned Cert SHA-256 / pcs (opsional)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
             SwitchOptionRow(
                 label = "Allow Insecure (Legacy)",
                 subtitle = "Terima sertifikat self-signed atau SNI mismatch",
@@ -764,63 +732,45 @@ internal fun SshProfileEditor(
         }
     }
 
-    if (s.transport != SshTransport.SLOWDNS) {
-        EditorSection(title = "Proxy, Payload & UDP", initiallyExpanded = s.transport == SshTransport.HTTP_PROXY) {
-            if (s.transport != SshTransport.DIRECT) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = s.proxyHost,
-                        onValueChange = { v -> onUpdateProfile { it.copy(ssh = it.ssh.copy(proxyHost = v)) } },
-                        label = { Text("Proxy Host") },
-                        singleLine = true,
-                        modifier = Modifier.weight(2f)
-                    )
-                    NumericTextField(
-                        value = s.proxyPort,
-                        defaultValue = 8080,
-                        onValueChange = { p -> onUpdateProfile { it.copy(ssh = it.ssh.copy(proxyPort = p)) } },
-                        label = "Port",
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                val tags = listOf("[crlf]", "[host]", "[sni]", "[port]", "[host_port]", "[split]", "[delay_split]", "[ua]", "[netData]")
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    tags.forEach { tag ->
-                        SuggestionChip(
-                            onClick = { onUpdateProfile { it.copy(ssh = it.ssh.copy(payload = it.ssh.payload + tag)) } },
-                            label = { Text(tag, fontSize = 11.sp) }
-                        )
-                    }
-                }
+    if (s.transport != SshTransport.SLOWDNS && s.transport != SshTransport.DIRECT) {
+        EditorSection(title = "Proxy & Payload", initiallyExpanded = s.transport == SshTransport.HTTP_PROXY) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
-                    value = s.payload,
-                    onValueChange = { v -> onUpdateProfile { it.copy(ssh = it.ssh.copy(payload = v)) } },
-                    label = { Text("Payload HTTP") },
-                    minLines = 3,
-                    maxLines = 6,
-                    modifier = Modifier.fillMaxWidth()
+                    value = s.proxyHost,
+                    onValueChange = { v -> onUpdateProfile { it.copy(ssh = it.ssh.copy(proxyHost = v)) } },
+                    label = { Text("Proxy Host") },
+                    singleLine = true,
+                    modifier = Modifier.weight(2f)
+                )
+                NumericTextField(
+                    value = s.proxyPort,
+                    defaultValue = 8080,
+                    onValueChange = { p -> onUpdateProfile { it.copy(ssh = it.ssh.copy(proxyPort = p)) } },
+                    label = "Port",
+                    modifier = Modifier.weight(1f)
                 )
             }
 
-            NumericTextField(
-                value = s.udpgwPort,
-                defaultValue = 0,
-                onValueChange = { p -> onUpdateProfile { it.copy(ssh = it.ssh.copy(udpgwPort = p)) } },
-                label = "Port UDPGW (0 = mati, mis. 7300)",
-                modifier = Modifier.fillMaxWidth()
-            )
+            val tags = listOf("[crlf]", "[host]", "[sni]", "[port]", "[host_port]", "[split]", "[delay_split]", "[ua]", "[netData]")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                tags.forEach { tag ->
+                    SuggestionChip(
+                        onClick = { onUpdateProfile { it.copy(ssh = it.ssh.copy(payload = it.ssh.payload + tag)) } },
+                        label = { Text(tag, fontSize = 11.sp) }
+                    )
+                }
+            }
             OutlinedTextField(
-                value = s.privateKey,
-                onValueChange = { v -> onUpdateProfile { it.copy(ssh = it.ssh.copy(privateKey = v)) } },
-                label = { Text("Private Key PEM (opsional)") },
-                minLines = 2,
-                maxLines = 4,
+                value = s.payload,
+                onValueChange = { v -> onUpdateProfile { it.copy(ssh = it.ssh.copy(payload = v)) } },
+                label = { Text("Payload HTTP") },
+                minLines = 3,
+                maxLines = 6,
                 modifier = Modifier.fillMaxWidth()
             )
         }
