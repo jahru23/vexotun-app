@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +18,7 @@ import (
 	"github.com/xtls/xray-core/app/proxyman"
 	xraylog "github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/transport/internet/tls"
+	"golang.org/x/crypto/ssh"
 )
 
 func getFreePort(t *testing.T) int {
@@ -438,5 +441,152 @@ func TestValidateXrayPayloadCompatibility(t *testing.T) {
 		Payload:   "CONNECT [host_port] [protocol][crlf][crlf]",
 	}); err != nil {
 		t.Fatalf("expected valid CONNECT proxy payload on Xray WS to pass, got: %v", err)
+	}
+}
+
+func startTestSSHServer(t *testing.T) (string, int, func()) {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("ed25519 keygen: %v", err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatalf("ssh signer: %v", err)
+	}
+	cfg := &ssh.ServerConfig{
+		PasswordCallback: func(c ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
+			if c.User() == "u" && string(pass) == "p" {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("unauthorized")
+		},
+	}
+	cfg.AddHostKey(signer)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen ssh mock: %v", err)
+	}
+
+	go func() {
+		for {
+			tcpConn, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				_, chans, reqs, serr := ssh.NewServerConn(c, cfg)
+				if serr != nil {
+					_ = c.Close()
+					return
+				}
+				go ssh.DiscardRequests(reqs)
+				for newCh := range chans {
+					if newCh.ChannelType() != "direct-tcpip" {
+						_ = newCh.Reject(ssh.UnknownChannelType, "unsupported")
+						continue
+					}
+					var p struct {
+						DestHost string
+						DestPort uint32
+						OrigHost string
+						OrigPort uint32
+					}
+					if err := ssh.Unmarshal(newCh.ExtraData(), &p); err != nil {
+						_ = newCh.Reject(ssh.ConnectionFailed, err.Error())
+						continue
+					}
+					up, derr := net.DialTimeout("tcp", fmt.Sprintf("%s:%d", p.DestHost, p.DestPort), 2*time.Second)
+					if derr != nil {
+						_ = newCh.Reject(ssh.ConnectionFailed, derr.Error())
+						continue
+					}
+					ch, chReqs, rerr := newCh.Accept()
+					if rerr != nil {
+						_ = up.Close()
+						continue
+					}
+					go ssh.DiscardRequests(chReqs)
+					go func() {
+						_, _ = io.Copy(up, ch)
+						_ = up.Close()
+					}()
+					go func() {
+						_, _ = io.Copy(ch, up)
+						_ = ch.Close()
+					}()
+				}
+			}(tcpConn)
+		}
+	}()
+
+	addr := ln.Addr().(*net.TCPAddr)
+	return addr.IP.String(), addr.Port, func() { _ = ln.Close() }
+}
+
+func TestPrepareSSHEngineStaysRunningAfterPrepareReturns(t *testing.T) {
+	Stop()
+	defer Stop()
+
+	sshHost, sshPort, stopSSH := startTestSSHServer(t)
+	defer stopSSH()
+
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer httpSrv.Close()
+
+	socksPort := getFreePort(t)
+	raw, _ := json.Marshal(TunnelConfig{
+		Mode:      "ssh",
+		MTU:       1500,
+		SocksPort: socksPort,
+		SSH: SSHConfig{
+			Host:      sshHost,
+			Port:      sshPort,
+			Username:  "u",
+			Password:  "p",
+			Transport: "direct",
+		},
+	})
+
+	if err := Prepare(string(raw), nil, nil); err != nil {
+		t.Fatalf("Prepare SSH failed: %v", err)
+	}
+	defer Stop()
+
+	time.Sleep(50 * time.Millisecond)
+	if !IsRunning() {
+		t.Fatalf("expected IsRunning() == true after Prepare() returned, got false (startCtx leak canceled activeSSH?)")
+	}
+
+	probeMs, err := verifyXraySocks(context.Background(), socksPort, httpSrv.URL, 3*time.Second)
+	if err != nil {
+		t.Fatalf("SOCKS5 traffic through SSH engine failed after Prepare(): %v", err)
+	}
+	if probeMs <= 0 {
+		t.Fatalf("expected positive probe latency, got %d", probeMs)
+	}
+}
+
+func TestXrayPayloadBridgeOutlivesParentStartContext(t *testing.T) {
+	parentCtx, parentCancel := context.WithCancel(context.Background())
+	bridge, err := startXrayPayloadBridge(parentCtx, XrayPayloadConfig{
+		Enabled:    true,
+		TargetHost: "127.0.0.1",
+		TargetPort: 80,
+	}, nil)
+	if err != nil {
+		t.Fatalf("startXrayPayloadBridge: %v", err)
+	}
+	defer bridge.Stop()
+
+	// Simulating Prepare's defer finishStart() canceling startCtx upon success.
+	parentCancel()
+	time.Sleep(20 * time.Millisecond)
+
+	if bridge.ctx.Err() != nil {
+		t.Fatalf("expected bridge.ctx to stay active after parentCtx canceled, got: %v", bridge.ctx.Err())
 	}
 }

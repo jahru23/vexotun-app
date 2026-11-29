@@ -40,12 +40,16 @@ type xrayPayloadBridge struct {
 }
 
 func startXrayPayloadBridge(parentCtx context.Context, cfg XrayPayloadConfig, protector SocketProtector) (*xrayPayloadBridge, error) {
+	if err := parentCtx.Err(); err != nil {
+		return nil, err
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("listen xray payload bridge: %w", err)
 	}
 	tcpAddr := ln.Addr().(*net.TCPAddr)
-	ctx, cancel := context.WithCancel(parentCtx)
+	// Bridge lifetime is governed by Stop(), not Prepare's startup cancellation context.
+	ctx, cancel := context.WithCancel(context.Background())
 
 	b := &xrayPayloadBridge{
 		ctx:       ctx,

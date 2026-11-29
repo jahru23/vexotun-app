@@ -76,11 +76,12 @@ func startSSHEngine(parentCtx context.Context, cfg SSHConfig, listenHost string,
 	if !isSlowDNS && (cfg.Host == "" || cfg.Port <= 0) {
 		return nil, fmt.Errorf("invalid SSH host or port")
 	}
+	if err := parentCtx.Err(); err != nil {
+		return nil, err
+	}
 
-	ctx, cancel := context.WithCancel(parentCtx)
-	conn, err := dialSSHTransport(ctx, cfg, protector)
+	conn, err := dialSSHTransport(parentCtx, cfg, protector)
 	if err != nil {
-		cancel()
 		return nil, err
 	}
 
@@ -89,7 +90,6 @@ func startSSHEngine(parentCtx context.Context, cfg SSHConfig, listenHost string,
 		signer, err := ssh.ParsePrivateKey([]byte(cfg.PrivateKey))
 		if err != nil {
 			_ = conn.Close()
-			cancel()
 			return nil, fmt.Errorf("parse private key: %w", err)
 		}
 		authMethods = append(authMethods, ssh.PublicKeys(signer))
@@ -118,18 +118,26 @@ func startSSHEngine(parentCtx context.Context, cfg SSHConfig, listenHost string,
 	}
 	logMsg("DEBUG", "Authenticating SSH user %q on %s...", cfg.Username, targetAddr)
 	sshDone := make(chan struct{})
+	watchExited := make(chan struct{})
 	go func() {
+		defer close(watchExited)
 		select {
 		case <-sshDone:
-		case <-ctx.Done():
-			_ = conn.Close()
+			return
+		case <-parentCtx.Done():
+			select {
+			case <-sshDone:
+				return
+			default:
+				_ = conn.Close()
+			}
 		}
 	}()
 	c, chans, reqs, err := ssh.NewClientConn(conn, targetAddr, sshCfg)
 	close(sshDone)
+	<-watchExited
 	if err != nil {
 		_ = conn.Close()
-		cancel()
 		return nil, fmt.Errorf("SSH handshake failed: %w", err)
 	}
 
@@ -140,10 +148,11 @@ func startSSHEngine(parentCtx context.Context, cfg SSHConfig, listenHost string,
 	ln, err := net.Listen("tcp", socksAddr)
 	if err != nil {
 		_ = client.Close()
-		cancel()
 		return nil, fmt.Errorf("listen local SOCKS5 %s: %w", socksAddr, err)
 	}
 
+	// Engine lifetime must outlive Prepare's startCtx (which is canceled as soon as Prepare returns).
+	ctx, cancel := context.WithCancel(context.Background())
 	eng := &sshEngine{
 		ctx:           ctx,
 		cancel:        cancel,

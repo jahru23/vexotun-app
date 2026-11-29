@@ -809,16 +809,29 @@ func dialLegacySlowDNSType(
 	kcpConn.SetMtu(mtu)
 
 	handshakeDone := make(chan struct{})
+	watchExited := make(chan struct{})
 	go func() {
+		defer close(watchExited)
 		timer := time.NewTimer(handshakeTimeout)
 		defer timer.Stop()
 		select {
 		case <-handshakeDone:
+			return
 		case <-ctx.Done():
+			select {
+			case <-handshakeDone:
+				return
+			default:
+			}
 			_ = kcpConn.Close()
 			_ = pconn.Close()
 			_ = udpConn.Close()
 		case <-timer.C:
+			select {
+			case <-handshakeDone:
+				return
+			default:
+			}
 			_ = kcpConn.Close()
 			_ = pconn.Close()
 			_ = udpConn.Close()
@@ -828,6 +841,7 @@ func dialLegacySlowDNSType(
 	rw, err := noise.NewClient(kcpConn, pubkey)
 	if err != nil {
 		close(handshakeDone)
+		<-watchExited
 		_ = kcpConn.Close()
 		_ = pconn.Close()
 		_ = udpConn.Close()
@@ -845,6 +859,7 @@ func dialLegacySlowDNSType(
 	sess, err := smux.Client(rw, smuxCfg)
 	if err != nil {
 		close(handshakeDone)
+		<-watchExited
 		_ = kcpConn.Close()
 		_ = pconn.Close()
 		_ = udpConn.Close()
@@ -857,6 +872,7 @@ func dialLegacySlowDNSType(
 	stream, err := sess.OpenStream()
 	if err != nil {
 		close(handshakeDone)
+		<-watchExited
 		_ = sess.Close()
 		_ = kcpConn.Close()
 		_ = pconn.Close()
@@ -868,6 +884,7 @@ func dialLegacySlowDNSType(
 	}
 
 	close(handshakeDone)
+	<-watchExited
 
 	return &slowDNSConn{
 		Stream:  stream,
