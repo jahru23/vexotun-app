@@ -263,9 +263,6 @@ object TunnelState {
         pendingPings.keys.toList().forEach { key ->
             pendingPings.remove(key)?.complete(-1)
         }
-        pendingScans.keys.toList().forEach { key ->
-            pendingScans.remove(key)?.complete("{\"ok\":false,\"error\":\"Koneksi ke layanan VPN terputus\"}")
-        }
         pendingFetches.keys.toList().forEach { key ->
             pendingFetches.remove(key)?.complete(Result.failure(IllegalStateException("Koneksi ke layanan VPN terputus")))
         }
