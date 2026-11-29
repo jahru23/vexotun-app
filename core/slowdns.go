@@ -339,9 +339,9 @@ func dialSlowDNS(ctx context.Context, cfg SSHConfig, protector SocketProtector) 
 	logMsg("DEBUG", "SlowDNS VexDNS: memindai %d resolver %v (Type=%s) -> %s",
 		len(resolvers), resolvers, typeLabel, ns)
 
-	probeWindow := 4500 * time.Millisecond
+	probeWindow := 8 * time.Second
 	if dnsMode == "vexdns" {
-		probeWindow = 8 * time.Second
+		probeWindow = 10 * time.Second
 	}
 	probeCtx, probeCancel := context.WithTimeout(ctx, probeWindow)
 	cands, probeErr := solver.ProbeAll(probeCtx, solver.Config{
@@ -354,13 +354,13 @@ func dialSlowDNS(ctx context.Context, cfg SSHConfig, protector SocketProtector) 
 	})
 	probeCancel()
 
+	var lastDialErr error
 	if probeErr == nil && len(cands) > 0 {
 		ordered := sortCandidatesWithPenalties(ns, cands)
 		maxTries := len(ordered)
 		if maxTries > 6 {
 			maxTries = 6
 		}
-		var lastDialErr error
 		for i := 0; i < maxTries; i++ {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -411,16 +411,17 @@ func dialSlowDNS(ctx context.Context, cfg SSHConfig, protector SocketProtector) 
 				autoMode: autoMode,
 			}, nil
 		}
-		logMsg("DEBUG", "SlowDNS VexDNS kandidat gagal (%v), mencoba fallback dnstt standar...", lastDialErr)
-	} else if probeErr != nil {
-		logMsg("DEBUG", "Probe VexDNS tidak merespons (%v), mencoba mode dnstt kompatibel...", probeErr)
 	}
-
 	if dnsMode == "vexdns" {
 		if probeErr != nil {
 			return nil, probeErr
 		}
 		return nil, fmt.Errorf("SlowDNS VexDNS gagal di semua kandidat")
+	}
+	if probeErr != nil {
+		logMsg("DEBUG", "Probe VexDNS tidak merespons (%v), mencoba mode dnstt kompatibel...", probeErr)
+	} else {
+		logMsg("DEBUG", "SlowDNS VexDNS kandidat gagal (%v), mencoba fallback dnstt standar...", lastDialErr)
 	}
 
 	return dialSlowDNSLegacy(ctx, cfg, ns, pubHex, resolvers, protector)

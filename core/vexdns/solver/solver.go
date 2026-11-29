@@ -126,7 +126,7 @@ func ProbeAll(ctx context.Context, cfg Config) ([]Candidate, error) {
 	emit(cfg, StatusEvent{Event: "probing", Step: fmt.Sprintf("phase1_sweep_%d_pairs", len(pairs))})
 
 	p1Ch := make(chan phase1Result, len(pairs))
-	sem := make(chan struct{}, 32)
+	sem := make(chan struct{}, 64)
 	var wg sync.WaitGroup
 
 	for _, p := range pairs {
