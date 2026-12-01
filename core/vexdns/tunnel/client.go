@@ -30,6 +30,7 @@ type ClientConfig struct {
 	DNSServerAddrs []string // Optional multi-resolver list sharing identical (QType, DownBudget)
 	Domain         dnswire.Name
 	Pubkey         []byte
+	AppLockPrivkey []byte // Optional Noise_IK client static key (defaults to VexoTun built-in key)
 	QType          uint16
 	DownBudget     uint16 // Maximum downstream DNS UDP bytes solved for this carrier
 	MaxQueryUDP    int    // 0 = unrestricted full 255B QNAME; >0 caps query wire size
@@ -278,7 +279,11 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 			}
 		}
 	}()
-	noiseRW, err := vxcrypto.WrapClient(kcpConn, cfg.Pubkey)
+	appPriv := cfg.AppLockPrivkey
+	if len(appPriv) == 0 {
+		appPriv = vxcrypto.DefaultAppLockPrivkey()
+	}
+	noiseRW, err := vxcrypto.WrapClientWithAppLock(kcpConn, cfg.Pubkey, appPriv)
 	if err != nil {
 		close(hsDone)
 		<-hsWatchExited
@@ -653,9 +658,16 @@ func (c *Client) dnsPollLoop() {
 			idleWait = 5 * time.Millisecond
 		case <-ticker.C:
 			curReplies := c.ValidReplies.Load()
+			sinceReply := time.Since(time.Unix(0, c.LastValidReplyNs.Load()))
 			if curReplies == lastReplies {
-				if time.Since(time.Unix(0, c.LastValidReplyNs.Load())) >= time.Second {
+				if sinceReply >= time.Second {
 					c.ConsecTimeouts.Add(1)
+				}
+				// Active reply watchdog: if queries are active/bursting but replies stalled >=2.5s,
+				// kick a recovery poll immediately rather than backing off into long idle waits.
+				if sinceReply >= 2500*time.Millisecond && (active > 0 || isBurstActive()) {
+					sendOne(nil)
+					idleWait = 50 * time.Millisecond
 				}
 			}
 			lastReplies = curReplies
@@ -663,7 +675,7 @@ func (c *Client) dnsPollLoop() {
 			if active == 0 && !isBurstActive() {
 				sendOne(nil)
 			}
-			if !isBurstActive() && idleWait < maxIdleWait {
+			if !isBurstActive() && idleWait < maxIdleWait && sinceReply < 2500*time.Millisecond {
 				idleWait = minDuration(idleWait*2, maxIdleWait)
 			}
 		}

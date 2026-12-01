@@ -1,6 +1,7 @@
 package crypto
 
 import (
+	"crypto/subtle"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -104,22 +105,46 @@ func writeNoiseFrame(w io.Writer, msg []byte) error {
 	return err
 }
 
-func newNoiseConfig() noise.Config {
+func newNoiseConfig(pattern noise.HandshakePattern) noise.Config {
 	return noise.Config{
 		CipherSuite: cipherSuite,
-		Pattern:     noise.HandshakeNK,
+		Pattern:     pattern,
 		Prologue:    dnsttPrologue,
 	}
 }
 
 // WrapClient runs the initiator Noise_NK handshake over rwc using serverPubkey.
 func WrapClient(rwc io.ReadWriteCloser, serverPubkey []byte) (io.ReadWriteCloser, error) {
+	return WrapClientWithAppLock(rwc, serverPubkey, nil)
+}
+
+// WrapClientWithAppLock runs Noise_IK when appPrivkey is non-empty, or Noise_NK otherwise.
+func WrapClientWithAppLock(rwc io.ReadWriteCloser, serverPubkey, appPrivkey []byte) (io.ReadWriteCloser, error) {
 	if len(serverPubkey) != KeyLen {
 		return nil, errors.New("crypto: invalid server pubkey length")
 	}
-	cfg := newNoiseConfig()
+	pattern := noise.HandshakeNK
+	useIK := false
+	var staticKP noise.DHKey
+	if len(appPrivkey) > 0 {
+		if len(appPrivkey) != KeyLen {
+			return nil, errors.New("crypto: invalid app privkey length")
+		}
+		appPub, err := PubkeyFromPrivkey(appPrivkey)
+		if err != nil {
+			return nil, err
+		}
+		pattern = noise.HandshakeIK
+		useIK = true
+		staticKP = noise.DHKey{Private: appPrivkey, Public: appPub}
+	}
+
+	cfg := newNoiseConfig(pattern)
 	cfg.Initiator = true
 	cfg.PeerStatic = serverPubkey
+	if useIK {
+		cfg.StaticKeypair = staticKP
+	}
 	hs, err := noise.NewHandshakeState(cfg)
 	if err != nil {
 		return nil, err
@@ -152,11 +177,42 @@ func WrapClient(rwc io.ReadWriteCloser, serverPubkey []byte) (io.ReadWriteCloser
 
 // WrapServer runs the responder Noise_NK handshake over rwc using serverPrivkey.
 func WrapServer(rwc io.ReadWriteCloser, serverPrivkey []byte) (io.ReadWriteCloser, error) {
+	return WrapServerWithAppLock(rwc, serverPrivkey, nil, false)
+}
+
+const (
+	noiseNKMsg1Len = 48
+	noiseIKMsg1Len = 96
+)
+
+// WrapServerWithAppLock accepts Noise_IK (verifying expectedAppPubkey) and optionally Noise_NK when strict is false.
+func WrapServerWithAppLock(rwc io.ReadWriteCloser, serverPrivkey, expectedAppPubkey []byte, strict bool) (io.ReadWriteCloser, error) {
 	pub, err := PubkeyFromPrivkey(serverPrivkey)
 	if err != nil {
 		return nil, err
 	}
-	cfg := newNoiseConfig()
+
+	reqMsg, err := readNoiseFrame(rwc)
+	if err != nil {
+		return nil, err
+	}
+
+	var pattern noise.HandshakePattern
+	useIK := false
+	switch len(reqMsg) {
+	case noiseIKMsg1Len:
+		pattern = noise.HandshakeIK
+		useIK = true
+	case noiseNKMsg1Len:
+		if strict {
+			return nil, errors.New("crypto: app lock requires Noise_IK client")
+		}
+		pattern = noise.HandshakeNK
+	default:
+		return nil, errors.New("crypto: unexpected noise handshake message length")
+	}
+
+	cfg := newNoiseConfig(pattern)
 	cfg.Initiator = false
 	cfg.StaticKeypair = noise.DHKey{
 		Private: serverPrivkey,
@@ -167,16 +223,17 @@ func WrapServer(rwc io.ReadWriteCloser, serverPrivkey []byte) (io.ReadWriteClose
 		return nil, err
 	}
 
-	reqMsg, err := readNoiseFrame(rwc)
-	if err != nil {
-		return nil, err
-	}
 	payload, _, _, err := hs.ReadMessage(nil, reqMsg)
 	if err != nil {
 		return nil, err
 	}
 	if len(payload) != 0 {
 		return nil, errors.New("crypto: unexpected client noise handshake payload")
+	}
+	if useIK && len(expectedAppPubkey) > 0 {
+		if len(expectedAppPubkey) != KeyLen || subtle.ConstantTimeCompare(hs.PeerStatic(), expectedAppPubkey) != 1 {
+			return nil, errors.New("crypto: app lock key mismatch")
+		}
 	}
 
 	respMsg, recvCipher, sendCipher, err := hs.WriteMessage(nil, nil)

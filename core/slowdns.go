@@ -638,7 +638,9 @@ func dialLegacySlowDNSType(
 		return nil, fmt.Errorf("SlowDNS KCP init: %w", err)
 	}
 	kcpConn.SetStreamMode(true)
-	kcpConn.SetNoDelay(1, 50, 1, 1)
+	kcpConn.SetNoDelay(1, 15, 1, 1)
+	kcpConn.SetWriteDelay(false)
+	kcpConn.SetACKNoDelay(true)
 	kcpConn.SetWindowSize(turbotunnel.QueueSize/2, turbotunnel.QueueSize/2)
 	kcpConn.SetMtu(mtu)
 
