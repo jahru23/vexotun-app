@@ -30,7 +30,8 @@ type ClientConfig struct {
 	DNSServerAddrs []string // Optional multi-resolver list sharing identical (QType, DownBudget)
 	Domain         dnswire.Name
 	Pubkey         []byte
-	AppLockPrivkey []byte // Optional Noise_IK client static key (defaults to VexoTun built-in key)
+	AppLockPrivkey []byte // Optional Noise_IK client static key (defaults to VexoTun built-in key with NK fallback)
+	DisableAppLock bool   // Force Noise_NK without trying Noise_IK
 	QType          uint16
 	DownBudget     uint16 // Maximum downstream DNS UDP bytes solved for this carrier
 	MaxQueryUDP    int    // 0 = unrestricted full 255B QNAME; >0 caps query wire size
@@ -89,8 +90,35 @@ type Client struct {
 	TxBytes          atomic.Uint64
 }
 
-// DialClient performs the UDP bind + KCP + Noise_NK + smux setup over cfg.DNSServerAddr.
+// DialClient performs the UDP bind + KCP + Noise (IK with automatic NK fallback) + smux setup over cfg.DNSServerAddr.
 func DialClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
+	if cfg.DisableAppLock {
+		return dialClientOnce(ctx, cfg, nil)
+	}
+	if len(cfg.AppLockPrivkey) > 0 {
+		return dialClientOnce(ctx, cfg, cfg.AppLockPrivkey)
+	}
+
+	ikTimeout := 2500 * time.Millisecond
+	if dl, ok := ctx.Deadline(); ok {
+		if rem := time.Until(dl); rem > 0 && rem < 6*time.Second {
+			ikTimeout = rem / 2
+			if ikTimeout < 1200*time.Millisecond {
+				ikTimeout = rem
+			}
+		}
+	}
+	ikCtx, cancel := context.WithTimeout(ctx, ikTimeout)
+	cli, err := dialClientOnce(ikCtx, cfg, vxcrypto.DefaultAppLockPrivkey())
+	cancel()
+	if err == nil || ctx.Err() != nil {
+		return cli, err
+	}
+	// Legacy vexdns-server fallback: retry cleanly with Noise_NK on a fresh session ID.
+	return dialClientOnce(ctx, cfg, nil)
+}
+
+func dialClientOnce(ctx context.Context, cfg ClientConfig, appPriv []byte) (*Client, error) {
 	if len(cfg.Pubkey) != vxcrypto.KeyLen {
 		return nil, errors.New("tunnel: invalid server pubkey")
 	}
@@ -279,10 +307,6 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 			}
 		}
 	}()
-	appPriv := cfg.AppLockPrivkey
-	if len(appPriv) == 0 {
-		appPriv = vxcrypto.DefaultAppLockPrivkey()
-	}
 	noiseRW, err := vxcrypto.WrapClientWithAppLock(kcpConn, cfg.Pubkey, appPriv)
 	if err != nil {
 		close(hsDone)
